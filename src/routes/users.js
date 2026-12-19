@@ -1,0 +1,69 @@
+import { Router } from "express";
+import { ObjectId } from "mongodb";
+import { z } from "zod";
+import { collections, isDbConnected } from "../db/client.js";
+import { requireAuth, verifyToken } from "../middleware/auth.js";
+
+const router = Router();
+const profileSchema = z.object({
+    name: z.string().trim().min(2).max(120).optional(),
+    image: z.string().trim().optional(),
+    phone: z.string().trim().max(30).optional(),
+    address: z.string().trim().max(500).optional(),
+    businessName: z.string().trim().max(120).optional(),
+    businessDescription: z.string().trim().max(2000).optional(),
+}).strict();
+
+router.get("/me", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    const user = await collections.users.findOne(
+        { _id: new ObjectId(req.user.userId) },
+        { projection: { password: 0 } },
+    );
+    if (!user) return res.status(404).json({ error: "User not found." });
+    return res.json({ user });
+});
+
+router.patch("/me", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    const parsed = profileSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid profile." });
+    const now = new Date();
+    await collections.users.updateOne(
+        { _id: new ObjectId(req.user.userId) },
+        { $set: { ...parsed.data, updatedAt: now } },
+    );
+    return res.json({ success: true });
+});
+
+router.post("/wishlist", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    if (!ObjectId.isValid(req.body.listingId)) return res.status(400).json({ error: "Invalid listing ID." });
+    await collections.users.updateOne(
+        { _id: new ObjectId(req.user.userId) },
+        { $addToSet: { wishlist: req.body.listingId } },
+    );
+    return res.json({ success: true });
+});
+
+router.delete("/wishlist/:listingId", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    await collections.users.updateOne(
+        { _id: new ObjectId(req.user.userId) },
+        { $pull: { wishlist: req.params.listingId } },
+    );
+    return res.json({ success: true });
+});
+
+router.get("/wishlist", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    const user = await collections.users.findOne({ _id: new ObjectId(req.user.userId) });
+    const ids = (user?.wishlist || []).filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+    const listings = await collections.listings.find({
+        _id: { $in: ids },
+        deletedAt: { $exists: false },
+    }).toArray();
+    return res.json({ listings });
+});
+
+export default router;

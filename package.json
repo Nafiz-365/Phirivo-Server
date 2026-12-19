@@ -4,6 +4,10 @@
     "description": "Phirivo — Community Buy & Sell Marketplace API",
     "main": "src/index.js",
     "scripts": {
+        "dev": "nodemon src/index.js",
+        "start": "node src/index.js",
+        "seed": "node seed.js",
+        "promote": "node promote-admin.js",
         "test": "echo \"Error: no test specified\" && exit 1"
     },
     "keywords": [
@@ -16,12 +20,15 @@
     "license": "ISC",
     "type": "module",
     "dependencies": {
-        "cors": "^2.8.6",
-        "dotenv": "^18.0.10",
-        "express": "^5.3.0",
-        "express-rate-limit": "^8.7.6",
-        "jose": "^6.3.1",
+        "cors": "^2.8.5",
+        "dotenv": "^16.4.7",
+        "express": "^4.21.2",
+        "express-rate-limit": "^7.4.1",
+        "jose": "^6.0.8",
         "mongodb": "^7.10.1",
+        "nodemon": "^3.1.10",
+        "openai": "^4.104.0",
+        "stripe": "^17.7.0",
         "zod": "^4.6.7"
     }
 }

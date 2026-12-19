@@ -7,6 +7,12 @@ import { notFound, errorHandler } from "./middleware/error.js";
 import categoriesRouter from "./routes/categories.js";
 import sellerApplicationsRouter from "./routes/seller-applications.js";
 import listingsRouter from "./routes/listings.js";
+import ordersRouter from "./routes/orders.js";
+import paymentsRouter from "./routes/payments.js";
+import reviewsRouter from "./routes/reviews.js";
+import usersRouter from "./routes/users.js";
+import adminRouter from "./routes/admin.js";
+import aiRouter from "./routes/ai.js";
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -26,8 +32,8 @@ app.use(
 );
 
 // ─── Body parsers ────────────────────────────────────────────────────────────
-// Stripe webhook (added in Step 5) must be registered BEFORE express.json().
-// For now, just the JSON parser.
+// Stripe webhook receives the raw request body.
+app.use("/payments/webhook", express.raw({ type: "application/json" }));
 app.use(express.json({ limit: "10mb" }));
 
 // ─── Health ──────────────────────────────────────────────────────────────────
@@ -66,6 +72,18 @@ app.use("/categories", categoriesRouter);
 app.use("/seller-applications", sellerApplicationsRouter);
 
 app.use("/listings", listingsRouter);
+
+app.use("/orders", ordersRouter);
+
+app.use("/payments", paymentsRouter);
+
+app.use("/reviews", reviewsRouter);
+
+app.use("/users", usersRouter);
+
+app.use("/admin", adminRouter);
+
+app.use("/ai", aiRouter);
 
 // ─── 404 + error handler ─────────────────────────────────────────────────────
 app.use(notFound);

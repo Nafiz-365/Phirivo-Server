@@ -1,0 +1,121 @@
+import { Router } from "express";
+import { ObjectId } from "mongodb";
+import Stripe from "stripe";
+import { collections, isDbConnected } from "../db/client.js";
+import { requireAuth, verifyToken } from "../middleware/auth.js";
+
+const router = Router();
+
+router.post("/initiate", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    if (!ObjectId.isValid(req.body.orderId)) return res.status(400).json({ error: "Invalid order ID." });
+    if (!process.env.STRIPE_SECRET_KEY) return res.status(503).json({ error: "Stripe is not configured." });
+
+    try {
+        const order = await collections.orders.findOne({ _id: new ObjectId(req.body.orderId) });
+        if (!order) return res.status(404).json({ error: "Order not found." });
+        if (order.buyerId !== req.user.userId) return res.status(403).json({ error: "Only the buyer can pay for this order." });
+        if (["cancelled", "refunded"].includes(order.status)) return res.status(400).json({ error: "Payment cannot be initiated for this order." });
+        if (order.paymentStatus === "paid") return res.status(409).json({ error: "This order has already been paid." });
+
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+        const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+        const session = await stripe.checkout.sessions.create({
+            mode: "payment",
+            payment_method_types: ["card"],
+            line_items: [{
+                quantity: 1,
+                price_data: {
+                    currency: "bdt",
+                    unit_amount: Math.round(order.amount * 100),
+                    product_data: {
+                        name: order.listingTitle,
+                        description: "Secure Phirivo marketplace purchase",
+                    },
+                },
+            }],
+            metadata: { orderId: order._id.toString() },
+            success_url: `${clientUrl}/dashboard/user/orders/${order._id.toString()}?payment=success`,
+            cancel_url: `${clientUrl}/dashboard/user/orders/${order._id.toString()}?payment=cancelled`,
+        });
+
+        await collections.payments.updateOne(
+            { orderId: order._id.toString(), status: "pending" },
+            {
+                $setOnInsert: {
+                    orderId: order._id.toString(),
+                    transactionId: session.id,
+                    amount: order.amount,
+                    method: "stripe",
+                    status: "pending",
+                    gatewayResponse: {},
+                    createdAt: new Date(),
+                },
+            },
+            { upsert: true },
+        );
+        return res.json({ url: session.url });
+    } catch (err) {
+        console.error("Stripe checkout failed:", err.message);
+        return res.status(500).json({ error: "Failed to initiate secure payment." });
+    }
+});
+
+router.post("/webhook", async (req, res) => {
+    if (!process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).json({ error: "Stripe webhook is not configured." });
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    if (!process.env.STRIPE_SECRET_KEY) return res.status(503).json({ error: "Stripe is not configured." });
+
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    let event;
+    try {
+        event = stripe.webhooks.constructEvent(
+            req.body,
+            req.headers["stripe-signature"],
+            process.env.STRIPE_WEBHOOK_SECRET,
+        );
+    } catch (err) {
+        console.error("Stripe signature verification failed:", err.message);
+        return res.status(400).json({ error: "Invalid Stripe signature." });
+    }
+
+    if (event.type === "checkout.session.completed") {
+        const session = event.data.object;
+        const orderId = session.metadata?.orderId;
+        if (!ObjectId.isValid(orderId)) return res.status(400).json({ error: "Invalid order metadata." });
+        try {
+            const order = await collections.orders.findOne({ _id: new ObjectId(orderId) });
+            if (!order) return res.status(404).json({ error: "Order not found." });
+            if (order.paymentStatus === "paid") return res.json({ received: true });
+
+            const now = new Date();
+            await collections.payments.updateOne(
+                { orderId, status: "pending" },
+                {
+                    $set: {
+                        transactionId: session.payment_intent?.toString() || session.id,
+                        status: "paid",
+                        amount: order.amount,
+                        gatewayResponse: session,
+                        createdAt: now,
+                    },
+                },
+                { upsert: true },
+            );
+            await collections.orders.updateOne(
+                { _id: order._id },
+                { $set: { paymentStatus: "paid", status: "confirmed", updatedAt: now } },
+            );
+            await collections.listings.updateOne(
+                { _id: new ObjectId(order.listingId) },
+                { $set: { status: "sold", updatedAt: now } },
+            );
+        } catch (err) {
+            console.error("Failed to process Stripe webhook:", err.message);
+            return res.status(500).json({ error: "Webhook processing failed." });
+        }
+    }
+    return res.json({ received: true });
+});
+
+export default router;

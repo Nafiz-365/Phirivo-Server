@@ -40,7 +40,12 @@ function publicListingMatch(req, extraMatch = {}) {
         deletedAt: { $exists: false },
         ...extraMatch,
     };
-    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const q =
+        typeof req.query.q === "string"
+            ? req.query.q.trim()
+            : typeof req.query.search === "string"
+              ? req.query.search.trim()
+              : "";
     const categoryId =
         typeof req.query.categoryId === "string"
             ? req.query.categoryId.trim()
@@ -87,6 +92,101 @@ function publicListingMatch(req, extraMatch = {}) {
 
     return match;
 }
+
+router.get("/mine", verifyToken, requireApprovedSeller, async (req, res) => {
+    if (!isDbConnected()) {
+        return res.status(503).json({ error: "Database not connected." });
+    }
+
+    try {
+        const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(
+            50,
+            Math.max(1, Number.parseInt(req.query.limit, 10) || 12),
+        );
+        const status =
+            typeof req.query.status === "string"
+                ? req.query.status.trim()
+                : "";
+        const match = {
+            sellerId: new ObjectId(req.user.userId),
+            deletedAt: { $exists: false },
+        };
+        if (listingStatuses.includes(status)) {
+            match.status = status;
+        }
+
+        const [result] = await collections.listings
+            .aggregate([
+                { $match: match },
+                { $sort: { createdAt: -1 } },
+                {
+                    $lookup: {
+                        from: "categories",
+                        localField: "categoryId",
+                        foreignField: "_id",
+                        as: "category",
+                    },
+                },
+                {
+                    $unwind: {
+                        path: "$category",
+                        preserveNullAndEmptyArrays: true,
+                    },
+                },
+                {
+                    $facet: {
+                        listings: [
+                            { $skip: (page - 1) * limit },
+                            { $limit: limit },
+                        ],
+                        metadata: [{ $count: "total" }],
+                    },
+                },
+            ])
+            .toArray();
+
+        const listings = result?.listings || [];
+        const total = result?.metadata?.[0]?.total || 0;
+        return res.json({
+            listings,
+            total,
+            page,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+        });
+
+        router.get("/mine/:id", verifyToken, requireApprovedSeller, async (req, res) => {
+            if (!isDbConnected()) {
+                return res.status(503).json({ error: "Database not connected." });
+            }
+            if (!ObjectId.isValid(req.params.id)) {
+                return res.status(400).json({ error: "Invalid listing ID." });
+            }
+
+            try {
+                const listing = await collections.listings.findOne({
+                    _id: new ObjectId(req.params.id),
+                    sellerId: new ObjectId(req.user.userId),
+                    deletedAt: { $exists: false },
+                });
+                if (!listing) {
+                    return res.status(404).json({ error: "Listing not found." });
+                }
+                return res.json({ listing });
+            } catch (err) {
+                console.error("Failed to fetch seller listing:", err.message);
+                return res.status(500).json({
+                    error: "Failed to fetch seller listing.",
+                });
+            }
+        });
+    } catch (err) {
+        console.error("Failed to fetch seller listings:", err.message);
+        return res.status(500).json({
+            error: "Failed to fetch seller listings.",
+        });
+    }
+});
 
 router.get("/", async (req, res) => {
     if (!isDbConnected()) {
