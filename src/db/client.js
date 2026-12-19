@@ -59,7 +59,3 @@ export function isDbConnected() {
 export function getDb() {
     return db;
 }
-
-export function getClient() {
-    return client;
-}

@@ -7,19 +7,6 @@ const CLIENT_URL = process.env.CLIENT_URL || "http://localhost:3000";
 // Cached internally by jose — one network call per key rotation, not per request.
 const JWKS = createRemoteJWKSet(new URL(`${CLIENT_URL}/api/auth/jwks`));
 
-// Dev escape hatch: allows x-user-email header to bypass JWT.
-// Strictly gated: NODE_ENV must be "development" (NOT just "not production").
-// This is the fix from Salonique — a stricter check prevents accidental enable.
-const ALLOW_DEV_FALLBACK =
-    process.env.NODE_ENV === "development" &&
-    process.env.ALLOW_DEV_AUTH_FALLBACK === "true";
-
-if (ALLOW_DEV_FALLBACK) {
-    console.warn(
-        "⚠ WARNING: Dev auth fallback is ENABLED. Only use in local development.",
-    );
-}
-
 /**
  * Verify JWT, then hydrate req.user from the database.
  * Refreshes role + sellerStatus + isBanned from DB so:
@@ -30,14 +17,7 @@ if (ALLOW_DEV_FALLBACK) {
 export async function verifyToken(req, res, next) {
     const authHeader = req.headers.authorization;
 
-    // Dev fallback for local testing without BetterAuth
     if (!authHeader) {
-        if (ALLOW_DEV_FALLBACK && req.headers["x-user-email"]) {
-            req.user = {
-                email: String(req.headers["x-user-email"]).toLowerCase(),
-            };
-            return hydrateUser(req, res, next);
-        }
         return res.status(401).json({
             error: "Unauthorized: missing Authorization header.",
         });
@@ -68,13 +48,7 @@ export async function verifyToken(req, res, next) {
             sub: payload.sub,
         };
         return hydrateUser(req, res, next);
-    } catch (err) {
-        if (ALLOW_DEV_FALLBACK && req.headers["x-user-email"]) {
-            req.user = {
-                email: String(req.headers["x-user-email"]).toLowerCase(),
-            };
-            return hydrateUser(req, res, next);
-        }
+    } catch {
         return res.status(401).json({
             error: "Unauthorized: invalid or expired token.",
         });

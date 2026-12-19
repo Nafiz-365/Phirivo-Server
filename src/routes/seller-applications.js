@@ -2,6 +2,10 @@ import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { collections, isDbConnected } from "../db/client.js";
 import { verifyToken, verifyAdmin } from "../middleware/auth.js";
+import {
+    isIdentityDocumentOwnedBy,
+    parseIdentityDocumentReference,
+} from "../lib/identity-document.js";
 
 const router = Router();
 
@@ -9,7 +13,10 @@ router.post("/", verifyToken, async (req, res) => {
     if (!isDbConnected()) {
         return res.status(503).json({ error: "Database not connected." });
     }
-    if (req.user.role === "seller") {
+    if (
+        req.user.role === "seller" &&
+        req.user.sellerStatus !== "rejected"
+    ) {
         return res.status(400).json({ error: "You are already a seller." });
     }
     if (req.user.role === "admin") {
@@ -19,6 +26,7 @@ router.post("/", verifyToken, async (req, res) => {
     }
 
     const { businessName, businessDescription, nidOrDocument } = req.body;
+    const documentReference = parseIdentityDocumentReference(nidOrDocument);
 
     if (
         typeof businessName !== "string" ||
@@ -28,6 +36,14 @@ router.post("/", verifyToken, async (req, res) => {
     ) {
         return res.status(400).json({
             error: "Business name and description are required.",
+        });
+    }
+    if (
+        !documentReference ||
+        documentReference.uploadedBy !== req.user.userId
+    ) {
+        return res.status(400).json({
+            error: "Upload your identity document before applying.",
         });
     }
 
@@ -47,8 +63,7 @@ router.post("/", verifyToken, async (req, res) => {
             userId: req.user.userId,
             businessName: businessName.trim(),
             businessDescription: businessDescription.trim(),
-            nidOrDocument:
-                typeof nidOrDocument === "string" ? nidOrDocument.trim() : "",
+            nidOrDocument: JSON.stringify(documentReference),
             status: "pending",
             reviewedBy: null,
             reviewedAt: null,
@@ -67,6 +82,39 @@ router.post("/", verifyToken, async (req, res) => {
     }
 });
 
+router.patch("/me/document", verifyToken, async (req, res) => {
+    if (!isDbConnected()) {
+        return res.status(503).json({ error: "Database not connected." });
+    }
+    const documentReference = parseIdentityDocumentReference(
+        req.body.nidOrDocument,
+    );
+    if (
+        !documentReference ||
+        documentReference.uploadedBy !== req.user.userId
+    ) {
+        return res.status(400).json({ error: "Upload a valid identity document." });
+    }
+
+    try {
+        const application = await collections.sellerApplications.findOne(
+            { userId: req.user.userId, status: "pending" },
+            { sort: { createdAt: -1 } },
+        );
+        if (!application) {
+            return res.status(404).json({ error: "Pending application not found." });
+        }
+        await collections.sellerApplications.updateOne(
+            { _id: application._id },
+            { $set: { nidOrDocument: JSON.stringify(documentReference) } },
+        );
+        return res.json({ success: true });
+    } catch (err) {
+        console.error("Attach identity document failed:", err.message);
+        return res.status(500).json({ error: "Failed to attach identity document." });
+    }
+});
+
 router.get("/me", verifyToken, async (req, res) => {
     if (!isDbConnected()) {
         return res.status(503).json({ error: "Database not connected." });
@@ -80,6 +128,37 @@ router.get("/me", verifyToken, async (req, res) => {
     } catch (err) {
         console.error("Fetch application failed:", err.message);
         return res.status(500).json({ error: "Failed to fetch application." });
+    }
+});
+
+router.get("/:id/document", verifyToken, verifyAdmin, async (req, res) => {
+    if (!isDbConnected()) {
+        return res.status(503).json({ error: "Database not connected." });
+    }
+    if (!ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ error: "Invalid application ID." });
+    }
+    try {
+        const application = await collections.sellerApplications.findOne(
+            { _id: new ObjectId(req.params.id) },
+            { projection: { nidOrDocument: 1, userId: 1 } },
+        );
+        if (!application) {
+            return res.status(404).json({ error: "Application not found." });
+        }
+        const reference = parseIdentityDocumentReference(
+            application.nidOrDocument,
+        );
+        if (!reference) {
+            return res.status(404).json({ error: "Identity document not found." });
+        }
+        if (!isIdentityDocumentOwnedBy(application.nidOrDocument, application.userId)) {
+            return res.status(404).json({ error: "Identity document not found." });
+        }
+        return res.json({ reference });
+    } catch (err) {
+        console.error("Fetch identity document reference failed:", err.message);
+        return res.status(500).json({ error: "Failed to fetch identity document." });
     }
 });
 
@@ -134,6 +213,14 @@ router.patch("/:id", verifyToken, verifyAdmin, async (req, res) => {
                 error: "Application has already been reviewed.",
             });
         }
+        if (
+            status === "approved" &&
+            !isIdentityDocumentOwnedBy(app.nidOrDocument, app.userId)
+        ) {
+            return res.status(400).json({
+                error: "The applicant must upload an identity document before approval.",
+            });
+        }
 
         const now = new Date();
 
@@ -160,6 +247,11 @@ router.patch("/:id", verifyToken, verifyAdmin, async (req, res) => {
                         updatedAt: now,
                     },
                 },
+            );
+        } else {
+            await collections.users.updateOne(
+                { _id: new ObjectId(app.userId), role: "seller" },
+                { $set: { sellerStatus: "rejected", updatedAt: now } },
             );
         }
 

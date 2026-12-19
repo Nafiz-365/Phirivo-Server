@@ -15,8 +15,10 @@ router.post("/initiate", verifyToken, requireAuth, async (req, res) => {
         const order = await collections.orders.findOne({ _id: new ObjectId(req.body.orderId) });
         if (!order) return res.status(404).json({ error: "Order not found." });
         if (order.buyerId !== req.user.userId) return res.status(403).json({ error: "Only the buyer can pay for this order." });
-        if (["cancelled", "refunded"].includes(order.status)) return res.status(400).json({ error: "Payment cannot be initiated for this order." });
         if (order.paymentStatus === "paid") return res.status(409).json({ error: "This order has already been paid." });
+        if (order.status !== "pending" || order.paymentStatus !== "unpaid") {
+            return res.status(400).json({ error: "Payment cannot be initiated for this order." });
+        }
 
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
         const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
@@ -83,10 +85,24 @@ router.post("/webhook", async (req, res) => {
         const session = event.data.object;
         const orderId = session.metadata?.orderId;
         if (!ObjectId.isValid(orderId)) return res.status(400).json({ error: "Invalid order metadata." });
+        if (
+            session.mode !== "payment" ||
+            session.payment_status !== "paid" ||
+            session.currency !== "bdt"
+        ) {
+            return res.status(400).json({ error: "Stripe session is not a valid paid BDT checkout." });
+        }
         try {
             const order = await collections.orders.findOne({ _id: new ObjectId(orderId) });
             if (!order) return res.status(404).json({ error: "Order not found." });
             if (order.paymentStatus === "paid") return res.json({ received: true });
+            if (
+                order.status !== "pending" ||
+                order.paymentStatus !== "unpaid" ||
+                session.amount_total !== Math.round(order.amount * 100)
+            ) {
+                return res.status(409).json({ error: "Stripe session does not match a payable order." });
+            }
 
             const now = new Date();
             await collections.payments.updateOne(

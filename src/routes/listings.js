@@ -154,36 +154,36 @@ router.get("/mine", verifyToken, requireApprovedSeller, async (req, res) => {
             page,
             totalPages: Math.max(1, Math.ceil(total / limit)),
         });
-
-        router.get("/mine/:id", verifyToken, requireApprovedSeller, async (req, res) => {
-            if (!isDbConnected()) {
-                return res.status(503).json({ error: "Database not connected." });
-            }
-            if (!ObjectId.isValid(req.params.id)) {
-                return res.status(400).json({ error: "Invalid listing ID." });
-            }
-
-            try {
-                const listing = await collections.listings.findOne({
-                    _id: new ObjectId(req.params.id),
-                    sellerId: new ObjectId(req.user.userId),
-                    deletedAt: { $exists: false },
-                });
-                if (!listing) {
-                    return res.status(404).json({ error: "Listing not found." });
-                }
-                return res.json({ listing });
-            } catch (err) {
-                console.error("Failed to fetch seller listing:", err.message);
-                return res.status(500).json({
-                    error: "Failed to fetch seller listing.",
-                });
-            }
-        });
     } catch (err) {
         console.error("Failed to fetch seller listings:", err.message);
         return res.status(500).json({
             error: "Failed to fetch seller listings.",
+        });
+    }
+});
+
+router.get("/mine/:id", verifyToken, requireApprovedSeller, async (req, res) => {
+    if (!isDbConnected()) {
+        return res.status(503).json({ error: "Database not connected." });
+    }
+    if (!ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ error: "Invalid listing ID." });
+    }
+
+    try {
+        const listing = await collections.listings.findOne({
+            _id: new ObjectId(req.params.id),
+            sellerId: new ObjectId(req.user.userId),
+            deletedAt: { $exists: false },
+        });
+        if (!listing) {
+            return res.status(404).json({ error: "Listing not found." });
+        }
+        return res.json({ listing });
+    } catch (err) {
+        console.error("Failed to fetch seller listing:", err.message);
+        return res.status(500).json({
+            error: "Failed to fetch seller listing.",
         });
     }
 });
