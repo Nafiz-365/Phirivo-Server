@@ -6,6 +6,7 @@ import { createAllIndexes } from "./db/indexes.js";
 import { notFound, errorHandler } from "./middleware/error.js";
 import categoriesRouter from "./routes/categories.js";
 import sellerApplicationsRouter from "./routes/seller-applications.js";
+import listingsRouter from "./routes/listings.js";
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -63,6 +64,8 @@ app.get("/health/db", async (req, res) => {
 app.use("/categories", categoriesRouter);
 
 app.use("/seller-applications", sellerApplicationsRouter);
+
+app.use("/listings", listingsRouter);
 
 // ─── 404 + error handler ─────────────────────────────────────────────────────
 app.use(notFound);
