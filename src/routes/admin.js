@@ -157,6 +157,9 @@ router.patch("/users/:id", async (req, res) => {
     if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid user ID." });
     const schema = z.object({
         isBanned: z.boolean().optional(),
+        role: z.enum(["user", "seller", "admin"]).optional(),
+        sellerStatus: z.enum(["", "pending", "approved", "rejected", "suspended"]).optional(),
+        status: z.enum(["active", "suspended"]).optional(),
     }).strict();
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid update." });
@@ -167,11 +170,42 @@ router.patch("/users/:id", async (req, res) => {
     return res.json({ success: true });
 });
 
+router.get("/sellers/:id/details", async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid seller ID." });
+    const sellerId = new ObjectId(req.params.id);
+    const [seller, listings, sales] = await Promise.all([
+        collections.users.findOne(
+            { _id: sellerId, role: "seller" },
+            { projection: { password: 0 } },
+        ),
+        collections.listings.find({ sellerId, deletedAt: { $exists: false } }).sort({ createdAt: -1 }).limit(100).toArray(),
+        collections.orders.find({ sellerId: req.params.id }).sort({ createdAt: -1 }).limit(100).toArray(),
+    ]);
+    if (!seller) return res.status(404).json({ error: "Seller not found." });
+    return res.json({ seller, listings, sales });
+});
+
 router.get("/listings", async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     const status = typeof req.query.status === "string" ? req.query.status : "";
-    const query = status ? { status, deletedAt: { $exists: false } } : { deletedAt: { $exists: false } };
-    const listings = await collections.listings.find(query).sort({ createdAt: -1 }).limit(500).toArray();
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const sort = typeof req.query.sort === "string" ? req.query.sort : "newest";
+    const query = { deletedAt: { $exists: false } };
+    if (status) query.status = status;
+    if (search) {
+        const regex = { $regex: search, $options: "i" };
+        query.$or = [{ title: regex }, { description: regex }];
+    }
+    const sortSpec =
+        sort === "priceAsc"
+            ? { price: 1, createdAt: -1 }
+            : sort === "priceDesc"
+              ? { price: -1, createdAt: -1 }
+              : sort === "popularity"
+                ? { views: -1, createdAt: -1 }
+                : { createdAt: -1 };
+    const listings = await collections.listings.find(query).sort(sortSpec).limit(500).toArray();
     return res.json({ listings });
 });
 
@@ -222,13 +256,97 @@ router.delete("/categories/:id", async (req, res) => {
 
 router.get("/orders", async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
-    const orders = await collections.orders.find({}).sort({ createdAt: -1 }).limit(500).toArray();
+    const status = typeof req.query.status === "string" ? req.query.status : "";
+    const paymentStatus = typeof req.query.paymentStatus === "string" ? req.query.paymentStatus : "";
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const from = typeof req.query.from === "string" ? req.query.from : "";
+    const to = typeof req.query.to === "string" ? req.query.to : "";
+    const fromDate = from ? new Date(`${from}T00:00:00.000Z`) : null;
+    const toDate = to ? new Date(`${to}T23:59:59.999Z`) : null;
+    if (
+        (from && Number.isNaN(fromDate?.getTime())) ||
+        (to && Number.isNaN(toDate?.getTime())) ||
+        (fromDate && toDate && fromDate > toDate)
+    ) {
+        return res.status(400).json({ error: "Invalid order date range." });
+    }
+    const query = {};
+    if (status) query.status = status;
+    if (paymentStatus) query.paymentStatus = paymentStatus;
+    if (fromDate || toDate) {
+        query.createdAt = {};
+        if (fromDate) query.createdAt.$gte = fromDate;
+        if (toDate) query.createdAt.$lte = toDate;
+    }
+    if (search) {
+        query.$or = [
+            { _id: ObjectId.isValid(search) ? new ObjectId(search) : null },
+            { buyerId: { $regex: search, $options: "i" } },
+            { sellerId: { $regex: search, $options: "i" } },
+            { listingTitle: { $regex: search, $options: "i" } },
+        ];
+    }
+    const orders = await collections.orders.find(query).sort({ createdAt: -1 }).limit(500).toArray();
     return res.json({ orders });
+});
+
+router.patch("/orders/:id/refund", async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid order ID." });
+    if (!process.env.STRIPE_SECRET_KEY) return res.status(503).json({ error: "Stripe refund is not configured." });
+    const orderId = new ObjectId(req.params.id);
+    const order = await collections.orders.findOne({ _id: orderId });
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    if (order.paymentStatus !== "paid") return res.status(400).json({ error: "Only paid orders can be refunded." });
+    const payment = await collections.payments.findOne({ orderId: orderId.toString(), status: "paid" });
+    if (!payment?.gatewayResponse?.payment_intent) {
+        return res.status(400).json({ error: "Stripe payment intent was not found." });
+    }
+
+    try {
+        const Stripe = (await import("stripe")).default;
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+        await stripe.refunds.create({ payment_intent: payment.gatewayResponse.payment_intent });
+        const now = new Date();
+        await Promise.all([
+            collections.orders.updateOne(
+                { _id: orderId },
+                { $set: { status: "refunded", paymentStatus: "refunded", updatedAt: now } },
+            ),
+            collections.payments.updateOne(
+                { orderId: orderId.toString() },
+                { $set: { status: "refunded", updatedAt: now } },
+            ),
+            collections.notifications.insertOne({
+                userId: order.buyerId,
+                type: "refund",
+                title: "Payment refunded",
+                message: `Your payment for "${order.listingTitle}" was refunded.`,
+                isRead: false,
+                createdAt: now,
+                updatedAt: now,
+            }),
+        ]);
+        return res.json({ success: true });
+    } catch (err) {
+        console.error("Stripe refund failed:", err.message);
+        return res.status(502).json({ error: "Stripe refund failed." });
+    }
 });
 
 router.get("/payments", async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
-    const payments = await collections.payments.find({}).sort({ createdAt: -1 }).limit(500).toArray();
+    const status = typeof req.query.status === "string" ? req.query.status : "";
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const query = {};
+    if (status) query.status = status;
+    if (search) {
+        query.$or = [
+            { transactionId: { $regex: search, $options: "i" } },
+            { orderId: { $regex: search, $options: "i" } },
+        ];
+    }
+    const payments = await collections.payments.find(query).sort({ createdAt: -1 }).limit(500).toArray();
     return res.json({ payments });
 });
 

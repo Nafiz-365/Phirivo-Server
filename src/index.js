@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
+import { rateLimit } from "express-rate-limit";
 import { initMongoDB, isDbConnected, collections } from "./db/client.js";
 import { createAllIndexes } from "./db/indexes.js";
 import { notFound, errorHandler } from "./middleware/error.js";
@@ -30,6 +31,17 @@ app.use(
         credentials: true,
     }),
 );
+
+const aiChatLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: {
+        error: "Too many AI requests. Please try again later.",
+    },
+});
+app.use("/ai/chat", aiChatLimiter);
 
 // ─── Body parsers ────────────────────────────────────────────────────────────
 // Stripe webhook receives the raw request body.

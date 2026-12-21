@@ -177,7 +177,22 @@ router.get("/", verifyToken, verifyAdmin, async (req, res) => {
             .sort({ createdAt: -1 })
             .limit(200)
             .toArray();
-        return res.json({ applications });
+        const applicationsWithUser = await Promise.all(
+            applications.map(async (application) => {
+                const user = ObjectId.isValid(application.userId)
+                    ? await collections.users.findOne(
+                        { _id: new ObjectId(application.userId) },
+                        { projection: { sellerStatus: 1, isBanned: 1 } },
+                    )
+                    : null;
+                return {
+                    ...application,
+                    sellerStatus: user?.sellerStatus || application.status,
+                    isBanned: Boolean(user?.isBanned),
+                };
+            }),
+        );
+        return res.json({ applications: applicationsWithUser });
     } catch (err) {
         console.error("List applications failed:", err.message);
         return res.status(500).json({ error: "Failed to list applications." });
@@ -254,6 +269,19 @@ router.patch("/:id", verifyToken, verifyAdmin, async (req, res) => {
                 { $set: { sellerStatus: "rejected", updatedAt: now } },
             );
         }
+
+        await collections.notifications.insertOne({
+            userId: app.userId,
+            type: "seller_application",
+            title: status === "approved" ? "Seller application approved" : "Seller application rejected",
+            message:
+                status === "approved"
+                    ? "Your seller account is approved. You can now create listings."
+                    : "Your seller application was rejected. You can update and submit it again.",
+            isRead: false,
+            createdAt: now,
+            updatedAt: now,
+        });
 
         return res.json({ success: true, status });
     } catch (err) {

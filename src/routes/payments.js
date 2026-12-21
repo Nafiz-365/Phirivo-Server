@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
 import Stripe from "stripe";
-import { collections, isDbConnected } from "../db/client.js";
+import { collections, getClient, isDbConnected } from "../db/client.js";
 import { requireAuth, verifyToken } from "../middleware/auth.js";
 
 const router = Router();
@@ -105,27 +105,83 @@ router.post("/webhook", async (req, res) => {
             }
 
             const now = new Date();
-            await collections.payments.updateOne(
-                { orderId, status: "pending" },
-                {
-                    $set: {
-                        transactionId: session.payment_intent?.toString() || session.id,
-                        status: "paid",
-                        amount: order.amount,
-                        gatewayResponse: session,
-                        createdAt: now,
+            const mongoClient = getClient();
+            if (!mongoClient) {
+                return res.status(503).json({
+                    error: "Payment processing unavailable — database not connected.",
+                });
+            }
+
+            const transaction = mongoClient.startSession();
+            try {
+                await transaction.withTransaction(
+                    async () => {
+                        const currentOrder = await collections.orders.findOne(
+                            { _id: order._id },
+                            { session: transaction },
+                        );
+                        if (!currentOrder || currentOrder.paymentStatus === "paid") {
+                            return;
+                        }
+
+                        await collections.payments.updateOne(
+                            { orderId, status: "pending" },
+                            {
+                                $set: {
+                                    transactionId:
+                                        session.payment_intent?.toString() ||
+                                        session.id,
+                                    status: "paid",
+                                    amount: order.amount,
+                                    gatewayResponse: session,
+                                    createdAt: now,
+                                },
+                            },
+                            { upsert: true, session: transaction },
+                        );
+                        await collections.orders.updateOne(
+                            { _id: order._id },
+                            {
+                                $set: {
+                                    paymentStatus: "paid",
+                                    status: "confirmed",
+                                    updatedAt: now,
+                                },
+                            },
+                            { session: transaction },
+                        );
+                        await collections.listings.updateOne(
+                            { _id: new ObjectId(order.listingId) },
+                            {
+                                $set: {
+                                    status: "sold",
+                                    updatedAt: now,
+                                },
+                            },
+                            { session: transaction },
+                        );
+                        await collections.notifications.insertOne(
+                            {
+                                userId: order.buyerId,
+                                type: "payment",
+                                title: "Payment successful",
+                                message: `Payment of ${order.amount.toLocaleString("en-BD")} BDT was received for "${order.listingTitle}".`,
+                                isRead: false,
+                                createdAt: now,
+                                updatedAt: now,
+                            },
+                            { session: transaction },
+                        );
                     },
-                },
-                { upsert: true },
-            );
-            await collections.orders.updateOne(
-                { _id: order._id },
-                { $set: { paymentStatus: "paid", status: "confirmed", updatedAt: now } },
-            );
-            await collections.listings.updateOne(
-                { _id: new ObjectId(order.listingId) },
-                { $set: { status: "sold", updatedAt: now } },
-            );
+                    {
+                        readPreference: "primary",
+                        readConcern: { level: "snapshot" },
+                        writeConcern: { w: "majority" },
+                    },
+                );
+            } finally {
+                await transaction.endSession();
+            }
         } catch (err) {
             console.error("Failed to process Stripe webhook:", err.message);
             return res.status(500).json({ error: "Webhook processing failed." });

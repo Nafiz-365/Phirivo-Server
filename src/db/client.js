@@ -17,6 +17,7 @@ export const collections = {
     payments: null,
     reviews: null,
     sellerApplications: null,
+    notifications: null,
 };
 
 export async function initMongoDB() {
@@ -41,6 +42,7 @@ export async function initMongoDB() {
         collections.payments = db.collection("payments");
         collections.reviews = db.collection("reviews");
         collections.sellerApplications = db.collection("sellerApplications");
+        collections.notifications = db.collection("notifications");
 
         console.log(`✓ Connected to MongoDB (database: ${dbName})`);
         return true;
@@ -58,4 +60,8 @@ export function isDbConnected() {
 
 export function getDb() {
     return db;
+}
+
+export function getClient() {
+    return client;
 }

@@ -238,6 +238,11 @@ router.get("/", async (req, res) => {
                     "seller.password": 0,
                     "seller.phone": 0,
                     "seller.address": 0,
+                    "seller.wishlist": 0,
+                    "seller.role": 0,
+                    "seller.sellerStatus": 0,
+                    "seller.isBanned": 0,
+                    "seller.wantToSell": 0,
                 },
             },
             { $sort: sort },
@@ -361,6 +366,11 @@ router.get("/:id", async (req, res) => {
                         "seller.password": 0,
                         "seller.phone": 0,
                         "seller.address": 0,
+                        "seller.wishlist": 0,
+                        "seller.role": 0,
+                        "seller.sellerStatus": 0,
+                        "seller.isBanned": 0,
+                        "seller.wantToSell": 0,
                     },
                 },
             ])
@@ -556,6 +566,20 @@ router.patch("/:id/status", verifyToken, verifyAdmin, async (req, res) => {
             { _id: listingId },
             { $set: { status: req.body.status, updatedAt: now } },
         );
+        if (["approved", "rejected"].includes(req.body.status)) {
+            await collections.notifications.insertOne({
+                userId: listing.sellerId.toString(),
+                type: "listing_status",
+                title: req.body.status === "approved" ? "Listing approved" : "Listing rejected",
+                message:
+                    req.body.status === "approved"
+                        ? `"${listing.title}" is now visible in the marketplace.`
+                        : `"${listing.title}" was rejected by an admin.`,
+                isRead: false,
+                createdAt: now,
+                updatedAt: now,
+            });
+        }
         return res.json({ listing: { ...listing, status: req.body.status, updatedAt: now } });
     } catch (err) {
         console.error("Failed to update listing status:", err.message);

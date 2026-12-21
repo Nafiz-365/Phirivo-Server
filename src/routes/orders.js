@@ -217,6 +217,15 @@ router.post("/", verifyToken, requireAuth, async (req, res) => {
             updatedAt: now,
         };
         const result = await collections.orders.insertOne(order);
+        await collections.notifications.insertOne({
+            userId: order.sellerId,
+            type: "order",
+            title: "New order received",
+            message: `An order was placed for "${order.listingTitle}".`,
+            isRead: false,
+            createdAt: now,
+            updatedAt: now,
+        });
         return res.status(201).json({ order: { ...order, _id: result.insertedId } });
     } catch (err) {
         console.error("Failed to create order:", err.message);

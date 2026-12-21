@@ -66,4 +66,27 @@ router.get("/wishlist", verifyToken, requireAuth, async (req, res) => {
     return res.json({ listings });
 });
 
+router.get("/notifications", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    const notifications = await collections.notifications
+        .find({ userId: req.user.userId })
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .toArray();
+    const unreadCount = await collections.notifications.countDocuments({
+        userId: req.user.userId,
+        isRead: false,
+    });
+    return res.json({ notifications, unreadCount });
+});
+
+router.patch("/notifications/read", verifyToken, requireAuth, async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    await collections.notifications.updateMany(
+        { userId: req.user.userId, isRead: false },
+        { $set: { isRead: true, updatedAt: new Date() } },
+    );
+    return res.json({ success: true });
+});
+
 export default router;

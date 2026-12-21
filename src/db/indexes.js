@@ -124,6 +124,10 @@ export async function createAllIndexes() {
             { status: 1, createdAt: -1 },
             { name: "seller_apps_status" },
         ),
+        collections.notifications.createIndex(
+            { userId: 1, isRead: 1, createdAt: -1 },
+            { name: "notifications_user_read" },
+        ),
     ]);
 
     console.log(`✓ All indexes created (${Date.now() - start}ms)`);

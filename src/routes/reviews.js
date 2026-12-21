@@ -53,6 +53,38 @@ router.get("/mine", verifyToken, requireAuth, async (req, res) => {
     return res.json({ reviews });
 });
 
+router.get("/featured", async (req, res) => {
+    if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
+    const limit = Math.min(6, Math.max(1, Number.parseInt(req.query.limit, 10) || 3));
+    const reviews = await collections.reviews.aggregate([
+        { $match: { rating: { $gte: 4 } } },
+        { $sort: { createdAt: -1 } },
+        { $limit: limit },
+        {
+            $lookup: {
+                from: "user",
+                let: { reviewerId: { $toObjectId: "$reviewerId" } },
+                pipeline: [
+                    { $match: { $expr: { $eq: ["$_id", "$$reviewerId"] } } },
+                    { $project: { name: 1, image: 1 } },
+                ],
+                as: "reviewer",
+            },
+        },
+        { $unwind: { path: "$reviewer", preserveNullAndEmptyArrays: true } },
+        {
+            $project: {
+                rating: 1,
+                comment: 1,
+                createdAt: 1,
+                reviewerName: "$reviewer.name",
+                reviewerImage: "$reviewer.image",
+            },
+        },
+    ]).toArray();
+    return res.json({ reviews });
+});
+
 router.get("/listing/:listingId", async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     if (!ObjectId.isValid(req.params.listingId)) return res.status(400).json({ error: "Invalid listing ID." });
