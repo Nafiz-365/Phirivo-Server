@@ -59,10 +59,31 @@ router.get("/wishlist", verifyToken, requireAuth, async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     const user = await collections.users.findOne({ _id: new ObjectId(req.user.userId) });
     const ids = (user?.wishlist || []).filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
-    const listings = await collections.listings.find({
-        _id: { $in: ids },
-        deletedAt: { $exists: false },
-    }).toArray();
+    if (ids.length === 0) return res.json({ listings: [] });
+    const listings = await collections.listings
+        .aggregate([
+            {
+                $match: {
+                    _id: { $in: ids },
+                    deletedAt: { $exists: false },
+                },
+            },
+            {
+                $lookup: {
+                    from: "categories",
+                    localField: "categoryId",
+                    foreignField: "_id",
+                    as: "category",
+                },
+            },
+            {
+                $unwind: {
+                    path: "$category",
+                    preserveNullAndEmptyArrays: true,
+                },
+            },
+        ])
+        .toArray();
     return res.json({ listings });
 });
 
