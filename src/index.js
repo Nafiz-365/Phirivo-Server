@@ -14,6 +14,8 @@ import reviewsRouter from "./routes/reviews.js";
 import usersRouter from "./routes/users.js";
 import adminRouter from "./routes/admin.js";
 import aiRouter from "./routes/ai.js";
+import shopsRouter from "./routes/shops.js";
+import { backfillApprovedSellerSlugs } from "./lib/shop.js";
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -85,6 +87,8 @@ app.use("/seller-applications", sellerApplicationsRouter);
 
 app.use("/listings", listingsRouter);
 
+app.use("/shops", shopsRouter);
+
 app.use("/orders", ordersRouter);
 
 app.use("/payments", paymentsRouter);
@@ -105,6 +109,11 @@ app.use(errorHandler);
 const connected = await initMongoDB();
 if (connected) {
     await createAllIndexes();
+    try {
+        await backfillApprovedSellerSlugs();
+    } catch (err) {
+        console.error("Shop slug backfill failed:", err.message);
+    }
 }
 
 app.listen(PORT, () => {

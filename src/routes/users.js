@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { collections, isDbConnected } from "../db/client.js";
 import { requireAuth, verifyToken } from "../middleware/auth.js";
+import { ensureUserShopSlug } from "../lib/shop.js";
 
 const router = Router();
 const profileSchema = z.object({
@@ -12,7 +13,12 @@ const profileSchema = z.object({
     address: z.string().trim().max(500).optional(),
     businessName: z.string().trim().max(120).optional(),
     businessDescription: z.string().trim().max(2000).optional(),
+    shopBanner: z.string().trim().max(2000).optional(),
+    shopTagline: z.string().trim().max(100).optional(),
+    shopLocation: z.string().trim().max(100).optional(),
 }).strict();
+
+const SHOP_FIELD_KEYS = ["shopBanner", "shopTagline", "shopLocation"];
 
 router.get("/me", verifyToken, requireAuth, async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
@@ -28,10 +34,30 @@ router.patch("/me", verifyToken, requireAuth, async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     const parsed = profileSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid profile." });
+
+    const isApprovedSeller =
+        req.user.role === "seller" && req.user.sellerStatus === "approved";
+    const hasShopFields = SHOP_FIELD_KEYS.some((key) => key in parsed.data);
+    if (hasShopFields && !isApprovedSeller) {
+        return res
+            .status(403)
+            .json({ error: "Only approved sellers can update shop details." });
+    }
+
     const now = new Date();
+    const userId = new ObjectId(req.user.userId);
+    const update = { ...parsed.data, updatedAt: now };
+
+    if (isApprovedSeller) {
+        await ensureUserShopSlug(
+            userId,
+            parsed.data.businessName || undefined,
+        );
+    }
+
     await collections.users.updateOne(
-        { _id: new ObjectId(req.user.userId) },
-        { $set: { ...parsed.data, updatedAt: now } },
+        { _id: userId },
+        { $set: update },
     );
     return res.json({ success: true });
 });

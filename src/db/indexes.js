@@ -23,6 +23,14 @@ export async function createAllIndexes() {
                 partialFilterExpression: { role: "seller" },
             },
         ),
+        collections.users.createIndex(
+            { shopSlug: 1 },
+            {
+                name: "users_shop_slug_unique",
+                unique: true,
+                partialFilterExpression: { shopSlug: { $type: "string" } },
+            },
+        ),
 
         // ─── categories ───────────────────────────────────────────
         collections.categories.createIndex(

@@ -8,6 +8,7 @@ All paths below are relative to the Express API origin, default `http://localhos
 | --- | --- | --- |
 | `/categories` | Public read | `GET /` returns active categories sorted by name. |
 | `/listings` | Public and role-guarded | Catalog, featured listings, listing details, seller CRUD, admin moderation. |
+| `/shops` | Public read | Approved-seller storefronts with safe public seller fields, rating summary, and approved listings. |
 | `/seller-applications` | Applicant and admin | Apply, view/update own application document, admin list/review, admin document reference. |
 | `/orders` | Authenticated buyer/seller | Buyer and seller stats/lists, order creation/detail, state changes. |
 | `/payments` | Authenticated buyer; Stripe webhook | Checkout initiation and webhook processing. |
@@ -29,7 +30,15 @@ All paths below are relative to the Express API origin, default `http://localhos
 | `PATCH /listings/:id`, `DELETE /listings/:id` | Authenticated owner | Edit an owned listing or soft-delete it. |
 | `PATCH /listings/:id/status`, `PATCH /listings/:id/feature` | Admin | Moderate status and toggle featured state. |
 
-Supported browse filters include query text, category, condition, location, price range, sort, page, and limit. Public listing reads exclude deleted records and non-approved status.
+Supported browse filters include query text, category, condition, location, price range, sort, page, and limit. Public listing reads exclude deleted records and non-approved status. Public listing seller projections use an explicit public-field allowlist and never expose email, phone, address, password, role, seller status, or ban state.
+
+## Shops
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /shops/:slug` | Public | Return an approved, active, non-banned seller's public shop fields, rating summary, and paginated approved listings. |
+
+Shop slugs are generated from the seller's business name on approval and ensured on startup for existing approved sellers. Non-approved, banned, and suspended sellers are hidden from public shop reads. Authenticated profile updates (`PATCH /users/me`) accept shop banner, tagline, and public location fields only for approved sellers.
 
 ## Seller applications
 

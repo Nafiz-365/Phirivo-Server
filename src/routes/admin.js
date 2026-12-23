@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { collections, getDb, isDbConnected } from "../db/client.js";
 import { verifyAdmin, verifyToken } from "../middleware/auth.js";
+import { ensureUserShopSlug } from "../lib/shop.js";
 
 const router = Router();
 router.use(verifyToken, verifyAdmin);
@@ -163,9 +164,37 @@ router.patch("/users/:id", async (req, res) => {
     }).strict();
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid update." });
+    const userId = new ObjectId(req.params.id);
+    const existing = await collections.users.findOne(
+        { _id: userId },
+        {
+            projection: {
+                role: 1,
+                sellerStatus: 1,
+                shopSlug: 1,
+                businessName: 1,
+                name: 1,
+            },
+        },
+    );
+    const update = { ...parsed.data, updatedAt: new Date() };
+    const nextRole = parsed.data.role ?? existing?.role;
+    const nextSellerStatus =
+        parsed.data.sellerStatus ?? existing?.sellerStatus;
+    if (
+        existing &&
+        nextRole === "seller" &&
+        nextSellerStatus === "approved" &&
+        !existing.shopSlug
+    ) {
+        await ensureUserShopSlug(
+            userId,
+            existing.businessName || existing.name || "shop",
+        );
+    }
     await collections.users.updateOne(
-        { _id: new ObjectId(req.params.id) },
-        { $set: { ...parsed.data, updatedAt: new Date() } },
+        { _id: userId },
+        { $set: update },
     );
     return res.json({ success: true });
 });
