@@ -6,7 +6,7 @@ import {
     isIdentityDocumentOwnedBy,
     parseIdentityDocumentReference,
 } from "../lib/identity-document.js";
-import { ensureUserShopSlug } from "../lib/shop.js";
+import { updateSellerProfileWithShopSlug } from "../lib/shop.js";
 
 const router = Router();
 
@@ -253,19 +253,12 @@ router.patch("/:id", verifyToken, verifyAdmin, async (req, res) => {
 
         if (status === "approved") {
             const sellerId = new ObjectId(app.userId);
-            await ensureUserShopSlug(sellerId, app.businessName);
-            await collections.users.updateOne(
-                { _id: sellerId },
-                {
-                    $set: {
-                        role: "seller",
-                        sellerStatus: "approved",
-                        businessName: app.businessName,
-                        businessDescription: app.businessDescription,
-                        updatedAt: now,
-                    },
-                },
-            );
+            await updateSellerProfileWithShopSlug(sellerId, {
+                role: "seller",
+                sellerStatus: "approved",
+                businessName: app.businessName,
+                businessDescription: app.businessDescription,
+            });
         } else {
             await collections.users.updateOne(
                 { _id: new ObjectId(app.userId), role: "seller" },

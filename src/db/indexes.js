@@ -31,6 +31,16 @@ export async function createAllIndexes() {
                 partialFilterExpression: { shopSlug: { $type: "string" } },
             },
         ),
+        collections.users.createIndex(
+            { shopSlugKeys: 1 },
+            {
+                name: "users_shop_slug_keys_unique",
+                unique: true,
+                partialFilterExpression: {
+                    shopSlugKeys: { $exists: true },
+                },
+            },
+        ),
 
         // ─── categories ───────────────────────────────────────────
         collections.categories.createIndex(

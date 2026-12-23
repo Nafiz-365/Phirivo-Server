@@ -189,7 +189,7 @@ router.patch("/users/:id", async (req, res) => {
     ) {
         await ensureUserShopSlug(
             userId,
-            existing.businessName || existing.name || "shop",
+            existing.businessName || existing.name || "",
         );
     }
     await collections.users.updateOne(

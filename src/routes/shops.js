@@ -9,7 +9,10 @@ router.get("/:slug", async (req, res) => {
         return res.status(503).json({ error: "Database not connected." });
     }
 
-    const slug = String(req.params.slug || "").trim().toLowerCase();
+    const slug = String(req.params.slug || "")
+        .normalize("NFKC")
+        .trim()
+        .toLowerCase();
     if (!slug) {
         return res.status(404).json({ error: "Shop not found." });
     }
@@ -17,7 +20,7 @@ router.get("/:slug", async (req, res) => {
     try {
         const seller = await collections.users.findOne(
             {
-                shopSlug: slug,
+                $or: [{ shopSlug: slug }, { shopSlugKeys: slug }],
                 role: "seller",
                 sellerStatus: "approved",
                 isBanned: { $ne: true },

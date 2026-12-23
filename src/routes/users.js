@@ -3,7 +3,7 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { collections, isDbConnected } from "../db/client.js";
 import { requireAuth, verifyToken } from "../middleware/auth.js";
-import { ensureUserShopSlug } from "../lib/shop.js";
+import { updateSellerProfileWithShopSlug } from "../lib/shop.js";
 
 const router = Router();
 const profileSchema = z.object({
@@ -46,18 +46,28 @@ router.patch("/me", verifyToken, requireAuth, async (req, res) => {
 
     const now = new Date();
     const userId = new ObjectId(req.user.userId);
-    const update = { ...parsed.data, updatedAt: now };
 
     if (isApprovedSeller) {
-        await ensureUserShopSlug(
-            userId,
-            parsed.data.businessName || undefined,
-        );
+        try {
+            const result = await updateSellerProfileWithShopSlug(
+                userId,
+                parsed.data,
+            );
+            if (!result) {
+                return res.status(404).json({ error: "User not found." });
+            }
+            return res.json({ success: true, shopSlug: result.shopSlug });
+        } catch (err) {
+            console.error("Failed to update seller profile:", err.message);
+            return res
+                .status(500)
+                .json({ error: "Could not update profile. Please try again." });
+        }
     }
 
     await collections.users.updateOne(
         { _id: userId },
-        { $set: update },
+        { $set: { ...parsed.data, updatedAt: now } },
     );
     return res.json({ success: true });
 });

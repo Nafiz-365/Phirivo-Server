@@ -38,7 +38,7 @@ Supported browse filters include query text, category, condition, location, pric
 | --- | --- | --- |
 | `GET /shops/:slug` | Public | Return an approved, active, non-banned seller's public shop fields, rating summary, and paginated approved listings. |
 
-Shop slugs are generated from the seller's business name on approval and ensured on startup for existing approved sellers. Non-approved, banned, and suspended sellers are hidden from public shop reads. Authenticated profile updates (`PATCH /users/me`) accept shop banner, tagline, and public location fields only for approved sellers.
+Shop slugs are generated from the seller's business name on approval and ensured on startup for existing approved sellers. Slugs support Unicode letters and numbers, add a numeric suffix (`-2`, `-3`) when a name is already taken, and fall back to `shop-<last6OfUserId>` when the name has no usable characters. When an approved seller changes `businessName` through `PATCH /users/me`, the response returns the new `shopSlug`. Current and all previous slugs are retained in the seller's unique `shopSlugKeys` ownership list, so old slugs remain reserved to that seller and resolve to the current slug for permanent client redirects. Non-approved, banned, and suspended sellers are hidden from public shop reads. Authenticated profile updates (`PATCH /users/me`) accept shop banner, tagline, and public location fields only for approved sellers.
 
 ## Seller applications
 
