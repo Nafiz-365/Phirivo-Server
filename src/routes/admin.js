@@ -205,7 +205,47 @@ router.get("/listings", async (req, res) => {
               : sort === "popularity"
                 ? { views: -1, createdAt: -1 }
                 : { createdAt: -1 };
-    const listings = await collections.listings.find(query).sort(sortSpec).limit(500).toArray();
+    const listings = await collections.listings
+        .aggregate([
+            { $match: query },
+            { $sort: sortSpec },
+            { $limit: 500 },
+            {
+                $lookup: {
+                    from: "categories",
+                    localField: "categoryId",
+                    foreignField: "_id",
+                    as: "category",
+                },
+            },
+            {
+                $unwind: {
+                    path: "$category",
+                    preserveNullAndEmptyArrays: true,
+                },
+            },
+            {
+                $lookup: {
+                    from: "user",
+                    localField: "sellerId",
+                    foreignField: "_id",
+                    as: "seller",
+                },
+            },
+            {
+                $unwind: {
+                    path: "$seller",
+                    preserveNullAndEmptyArrays: true,
+                },
+            },
+            {
+                $project: {
+                    "seller.password": 0,
+                    "seller.wishlist": 0,
+                },
+            },
+        ])
+        .toArray();
     return res.json({ listings });
 });
 
