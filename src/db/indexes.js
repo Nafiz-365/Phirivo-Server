@@ -37,7 +37,7 @@ export async function createAllIndexes() {
                 name: "users_shop_slug_keys_unique",
                 unique: true,
                 partialFilterExpression: {
-                    shopSlugKeys: { $exists: true },
+                    shopSlugKeys: { $type: "array" },
                 },
             },
         ),
