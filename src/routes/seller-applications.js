@@ -7,6 +7,11 @@ import {
     parseIdentityDocumentReference,
 } from "../lib/identity-document.js";
 import { updateSellerProfileWithShopSlug } from "../lib/shop.js";
+import {
+    buildNotificationImage,
+    createNotification,
+    notifyAdmins,
+} from "../lib/notifications.js";
 
 const router = Router();
 
@@ -73,6 +78,32 @@ router.post("/", verifyToken, async (req, res) => {
 
         const result =
             await collections.sellerApplications.insertOne(application);
+        const applicationId = result.insertedId.toString();
+        const applicant = ObjectId.isValid(req.user.userId)
+            ? await collections.users.findOne(
+                  { _id: new ObjectId(req.user.userId) },
+                  { projection: { image: 1, name: 1 } },
+              )
+            : null;
+
+        await notifyAdmins({
+            type: "seller_application.submitted",
+            category: "account",
+            priority: "high",
+            title: "New seller application",
+            message: `${businessName.trim()} applied to become a seller. Review the business details and identity document.`,
+            image: buildNotificationImage(
+                applicant?.image,
+                applicant?.name || businessName.trim(),
+            ),
+            link: `/dashboard/admin/sellers?application=${applicationId}`,
+            actionLabel: "Review application",
+            metadata: {
+                applicationId,
+                applicantId: req.user.userId,
+                businessName: businessName.trim(),
+            },
+        });
 
         return res.status(201).json({
             application: { ...application, _id: result.insertedId },
@@ -266,17 +297,30 @@ router.patch("/:id", verifyToken, verifyAdmin, async (req, res) => {
             );
         }
 
-        await collections.notifications.insertOne({
+        const approved = status === "approved";
+        await createNotification({
             userId: app.userId,
-            type: "seller_application",
-            title: status === "approved" ? "Seller application approved" : "Seller application rejected",
-            message:
-                status === "approved"
-                    ? "Your seller account is approved. You can now create listings."
-                    : "Your seller application was rejected. You can update and submit it again.",
-            isRead: false,
-            createdAt: now,
-            updatedAt: now,
+            type: approved
+                ? "seller_application.approved"
+                : "seller_application.rejected",
+            category: "account",
+            priority: approved ? "normal" : "high",
+            title: approved
+                ? "Seller application approved"
+                : "Seller application rejected",
+            message: approved
+                ? `Your seller account for "${app.businessName}" is approved. You can now create listings.`
+                : `Your seller application for "${app.businessName}" was rejected. Update and resubmit it from your dashboard.`,
+            image: null,
+            link: approved ? "/dashboard/seller" : "/dashboard/user/become-seller",
+            actionLabel: approved
+                ? "Open seller dashboard"
+                : "Update application",
+            metadata: {
+                applicationId: app._id.toString(),
+                status,
+                businessName: app.businessName,
+            },
         });
 
         return res.json({ success: true, status });

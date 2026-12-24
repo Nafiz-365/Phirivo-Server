@@ -3,6 +3,10 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { collections, isDbConnected } from "../db/client.js";
 import { requireAuth, verifyAdmin, verifyToken } from "../middleware/auth.js";
+import {
+    buildNotificationImage,
+    createNotification,
+} from "../lib/notifications.js";
 
 const router = Router();
 const reviewSchema = z.object({
@@ -36,6 +40,24 @@ router.post("/", verifyToken, requireAuth, async (req, res) => {
         };
         try {
             const result = await collections.reviews.insertOne(review);
+            const listingTitle = order.listingTitle || "your listing";
+            await createNotification({
+                userId: order.sellerId,
+                type: "review.received",
+                category: "reviews",
+                priority: "normal",
+                title: "New review received",
+                message: `You received a ${parsed.data.rating}-star review for "${listingTitle}".`,
+                image: buildNotificationImage(order.listingImage, listingTitle),
+                link: `/dashboard/seller/listings?listing=${order.listingId}`,
+                actionLabel: "View listing",
+                metadata: {
+                    reviewId: result.insertedId.toString(),
+                    orderId: orderId.toString(),
+                    listingId: order.listingId,
+                    rating: parsed.data.rating,
+                },
+            });
             return res.status(201).json({ review: { ...review, _id: result.insertedId } });
         } catch (err) {
             if (err.code === 11000) return res.status(409).json({ error: "This order has already been reviewed." });

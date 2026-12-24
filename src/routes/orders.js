@@ -8,6 +8,10 @@ import {
     verifyToken,
 } from "../middleware/auth.js";
 import { getOrderStatusTransitionError } from "../lib/order-status.js";
+import {
+    buildNotificationImage,
+    createNotification,
+} from "../lib/notifications.js";
 
 const router = Router();
 const createOrderSchema = z.object({
@@ -217,14 +221,27 @@ router.post("/", verifyToken, requireAuth, async (req, res) => {
             updatedAt: now,
         };
         const result = await collections.orders.insertOne(order);
-        await collections.notifications.insertOne({
+        const orderId = result.insertedId.toString();
+        await createNotification({
             userId: order.sellerId,
-            type: "order",
+            type: "order.created",
+            category: "orders",
+            priority: "high",
             title: "New order received",
-            message: `An order was placed for "${order.listingTitle}".`,
-            isRead: false,
-            createdAt: now,
-            updatedAt: now,
+            message: `${order.shippingAddress?.name || "A buyer"} placed an order for "${order.listingTitle}".`,
+            image: buildNotificationImage(
+                order.listingImage,
+                order.listingTitle,
+            ),
+            link: `/dashboard/seller/sales?order=${orderId}`,
+            actionLabel: "View sale",
+            metadata: {
+                orderId,
+                listingId: order.listingId,
+                buyerId: order.buyerId,
+                amount: order.amount,
+                status: order.status,
+            },
         });
         return res.status(201).json({ order: { ...order, _id: result.insertedId } });
     } catch (err) {
@@ -295,6 +312,84 @@ router.patch("/:id/status", verifyToken, requireAuth, async (req, res) => {
 
         const now = new Date();
         await collections.orders.updateOne({ _id: orderId }, { $set: { status, updatedAt: now } });
+
+        const orderIdString = orderId.toString();
+        const listingTitle = order.listingTitle || "Marketplace order";
+        const image = buildNotificationImage(
+            order.listingImage,
+            listingTitle,
+        );
+        const buyerLink = `/dashboard/user/orders/${orderIdString}`;
+        const sellerLink = `/dashboard/seller/sales?order=${orderIdString}`;
+        const metadata = {
+            orderId: orderIdString,
+            listingId: order.listingId,
+            status,
+        };
+
+        if (status === "shipped") {
+            await createNotification({
+                userId: order.buyerId,
+                type: "order.shipped",
+                category: "orders",
+                priority: "normal",
+                title: "Order shipped",
+                message: `"${listingTitle}" is on the way. Mark it delivered when it arrives.`,
+                image,
+                link: buyerLink,
+                actionLabel: "View order",
+                metadata,
+            });
+        } else if (status === "delivered") {
+            await createNotification({
+                userId: order.sellerId,
+                type: "order.delivered",
+                category: "orders",
+                priority: "normal",
+                title: "Order delivered",
+                message: `"${listingTitle}" was marked as delivered by the buyer.`,
+                image,
+                link: sellerLink,
+                actionLabel: "View sale",
+                metadata,
+            });
+        } else if (status === "cancelled") {
+            const notifications = [
+                createNotification({
+                    userId: order.sellerId,
+                    type: "order.cancelled",
+                    category: "orders",
+                    priority: "normal",
+                    title: "Order cancelled",
+                    message: `The order for "${listingTitle}" was cancelled.`,
+                    image,
+                    link: sellerLink,
+                    actionLabel: "View sale",
+                    metadata,
+                }),
+            ];
+            if (
+                req.user.role === "admin" &&
+                req.user.userId !== order.buyerId
+            ) {
+                notifications.push(
+                    createNotification({
+                        userId: order.buyerId,
+                        type: "order.cancelled",
+                        category: "orders",
+                        priority: "normal",
+                        title: "Order cancelled",
+                        message: `Your order for "${listingTitle}" was cancelled by an admin.`,
+                        image,
+                        link: buyerLink,
+                        actionLabel: "View order",
+                        metadata,
+                    }),
+                );
+            }
+            await Promise.all(notifications);
+        }
+
         return res.json({ order: { ...order, status, updatedAt: now } });
     } catch (err) {
         console.error("Failed to update order:", err.message);

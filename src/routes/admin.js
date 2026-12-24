@@ -4,6 +4,10 @@ import { z } from "zod";
 import { collections, getDb, isDbConnected } from "../db/client.js";
 import { verifyAdmin, verifyToken } from "../middleware/auth.js";
 import { ensureUserShopSlug } from "../lib/shop.js";
+import {
+    buildNotificationImage,
+    createNotification,
+} from "../lib/notifications.js";
 
 const router = Router();
 router.use(verifyToken, verifyAdmin);
@@ -377,23 +381,51 @@ router.patch("/orders/:id/refund", async (req, res) => {
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
         await stripe.refunds.create({ payment_intent: payment.gatewayResponse.payment_intent });
         const now = new Date();
+        const orderIdString = orderId.toString();
         await Promise.all([
             collections.orders.updateOne(
                 { _id: orderId },
                 { $set: { status: "refunded", paymentStatus: "refunded", updatedAt: now } },
             ),
             collections.payments.updateOne(
-                { orderId: orderId.toString() },
+                { orderId: orderIdString },
                 { $set: { status: "refunded", updatedAt: now } },
             ),
-            collections.notifications.insertOne({
+        ]);
+
+        const listingTitle = order.listingTitle || "Marketplace order";
+        const amountLabel = `${Number(order.amount || 0).toLocaleString("en-BD")} BDT`;
+        const image = buildNotificationImage(order.listingImage, listingTitle);
+        const metadata = {
+            orderId: orderIdString,
+            listingId: order.listingId,
+            amount: order.amount,
+            paymentStatus: "refunded",
+        };
+        await Promise.all([
+            createNotification({
                 userId: order.buyerId,
-                type: "refund",
+                type: "payment.refunded",
+                category: "payments",
+                priority: "high",
                 title: "Payment refunded",
-                message: `Your payment for "${order.listingTitle}" was refunded.`,
-                isRead: false,
-                createdAt: now,
-                updatedAt: now,
+                message: `Your payment of ${amountLabel} for "${listingTitle}" was refunded.`,
+                image,
+                link: `/dashboard/user/orders/${orderIdString}`,
+                actionLabel: "View order",
+                metadata,
+            }),
+            createNotification({
+                userId: order.sellerId,
+                type: "payment.refunded",
+                category: "payments",
+                priority: "high",
+                title: "Order refunded",
+                message: `The payment for "${listingTitle}" was refunded to the buyer.`,
+                image,
+                link: `/dashboard/seller/sales?order=${orderIdString}`,
+                actionLabel: "View sale",
+                metadata,
             }),
         ]);
         return res.json({ success: true });

@@ -7,6 +7,11 @@ import {
     verifyAdmin,
     verifyToken,
 } from "../middleware/auth.js";
+import {
+    buildNotificationImage,
+    createNotification,
+    notifyAdmins,
+} from "../lib/notifications.js";
 
 const router = Router();
 
@@ -456,6 +461,25 @@ router.post("/", verifyToken, requireApprovedSeller, async (req, res) => {
         };
 
         const insertResult = await collections.listings.insertOne(listing);
+        const listingId = insertResult.insertedId.toString();
+        await notifyAdmins({
+            type: "listing.submitted",
+            category: "listings",
+            priority: "high",
+            title: "New listing needs review",
+            message: `${req.user.name || "A seller"} submitted "${listing.title}" for approval.`,
+            image: buildNotificationImage(
+                listing.images?.[0],
+                listing.title,
+            ),
+            link: `/dashboard/admin/listings?listing=${listingId}`,
+            actionLabel: "Review listing",
+            metadata: {
+                listingId,
+                sellerId: req.user.userId,
+                categoryId: listing.categoryId.toString(),
+            },
+        });
         return res.status(201).json({
             listing: { ...listing, _id: insertResult.insertedId },
         });
@@ -598,17 +622,26 @@ router.patch("/:id/status", verifyToken, verifyAdmin, async (req, res) => {
             { $set: { status: req.body.status, updatedAt: now } },
         );
         if (["approved", "rejected"].includes(req.body.status)) {
-            await collections.notifications.insertOne({
+            const approved = req.body.status === "approved";
+            await createNotification({
                 userId: listing.sellerId.toString(),
-                type: "listing_status",
-                title: req.body.status === "approved" ? "Listing approved" : "Listing rejected",
-                message:
-                    req.body.status === "approved"
-                        ? `"${listing.title}" is now visible in the marketplace.`
-                        : `"${listing.title}" was rejected by an admin.`,
-                isRead: false,
-                createdAt: now,
-                updatedAt: now,
+                type: approved ? "listing.approved" : "listing.rejected",
+                category: "listings",
+                priority: "normal",
+                title: approved ? "Listing approved" : "Listing rejected",
+                message: approved
+                    ? `"${listing.title}" is now visible in the marketplace.`
+                    : `"${listing.title}" was rejected by an admin. You can edit and resubmit it.`,
+                image: buildNotificationImage(
+                    listing.images?.[0],
+                    listing.title,
+                ),
+                link: `/dashboard/seller/listings?listing=${listingId.toString()}`,
+                actionLabel: approved ? "View listing" : "Review listing",
+                metadata: {
+                    listingId: listingId.toString(),
+                    status: req.body.status,
+                },
             });
         }
         return res.json({ listing: { ...listing, status: req.body.status, updatedAt: now } });

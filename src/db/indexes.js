@@ -146,6 +146,18 @@ export async function createAllIndexes() {
             { userId: 1, isRead: 1, createdAt: -1 },
             { name: "notifications_user_read" },
         ),
+        collections.notifications.createIndex(
+            { userId: 1, createdAt: -1, _id: -1 },
+            { name: "notifications_user_timeline_v2" },
+        ),
+        collections.notifications.createIndex(
+            { userId: 1, isRead: 1, createdAt: -1, _id: -1 },
+            { name: "notifications_user_read_timeline" },
+        ),
+        collections.notifications.createIndex(
+            { userId: 1, category: 1, createdAt: -1, _id: -1 },
+            { name: "notifications_user_category_timeline_v2" },
+        ),
     ]);
 
     console.log(`✓ All indexes created (${Date.now() - start}ms)`);

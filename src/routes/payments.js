@@ -3,6 +3,10 @@ import { ObjectId } from "mongodb";
 import Stripe from "stripe";
 import { collections, getClient, isDbConnected } from "../db/client.js";
 import { requireAuth, verifyToken } from "../middleware/auth.js";
+import {
+    buildNotificationImage,
+    createNotification,
+} from "../lib/notifications.js";
 
 const router = Router();
 
@@ -113,6 +117,7 @@ router.post("/webhook", async (req, res) => {
             }
 
             const transaction = mongoClient.startSession();
+            let paymentProcessed = false;
             try {
                 await transaction.withTransaction(
                     async () => {
@@ -160,18 +165,7 @@ router.post("/webhook", async (req, res) => {
                             },
                             { session: transaction },
                         );
-                        await collections.notifications.insertOne(
-                            {
-                                userId: order.buyerId,
-                                type: "payment",
-                                title: "Payment successful",
-                                message: `Payment of ${order.amount.toLocaleString("en-BD")} BDT was received for "${order.listingTitle}".`,
-                                isRead: false,
-                                createdAt: now,
-                                updatedAt: now,
-                            },
-                            { session: transaction },
-                        );
+                        paymentProcessed = true;
                     },
                     {
                         readPreference: "primary",
@@ -181,6 +175,48 @@ router.post("/webhook", async (req, res) => {
                 );
             } finally {
                 await transaction.endSession();
+            }
+
+            if (paymentProcessed) {
+                const orderIdString = order._id.toString();
+                const listingTitle = order.listingTitle || "Marketplace order";
+                const amountLabel = `${Number(order.amount || 0).toLocaleString("en-BD")} BDT`;
+                const image = buildNotificationImage(
+                    order.listingImage,
+                    listingTitle,
+                );
+                const metadata = {
+                    orderId: orderIdString,
+                    listingId: order.listingId,
+                    amount: order.amount,
+                    paymentStatus: "paid",
+                };
+                await Promise.all([
+                    createNotification({
+                        userId: order.buyerId,
+                        type: "payment.paid",
+                        category: "payments",
+                        priority: "high",
+                        title: "Payment successful",
+                        message: `Your payment of ${amountLabel} for "${listingTitle}" was received.`,
+                        image,
+                        link: `/dashboard/user/orders/${orderIdString}`,
+                        actionLabel: "View order",
+                        metadata,
+                    }),
+                    createNotification({
+                        userId: order.sellerId,
+                        type: "payment.paid",
+                        category: "payments",
+                        priority: "high",
+                        title: "Payment received",
+                        message: `You received ${amountLabel} for "${listingTitle}".`,
+                        image,
+                        link: `/dashboard/seller/sales?order=${orderIdString}`,
+                        actionLabel: "View sale",
+                        metadata,
+                    }),
+                ]);
             }
         } catch (err) {
             console.error("Failed to process Stripe webhook:", err.message);
