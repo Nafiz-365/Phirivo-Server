@@ -88,6 +88,30 @@ router.patch("/me", verifyToken, requireAuth, async (req, res) => {
 router.post("/wishlist", verifyToken, requireAuth, async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     if (!ObjectId.isValid(req.body.listingId)) return res.status(400).json({ error: "Invalid listing ID." });
+    const listing = await collections.listings.findOne({
+        _id: new ObjectId(req.body.listingId),
+        status: "approved",
+        deletedAt: { $exists: false },
+    });
+    if (!listing) return res.status(404).json({ error: "Listing not found." });
+    const sellerObjectId = ObjectId.isValid(listing.sellerId)
+        ? new ObjectId(listing.sellerId)
+        : null;
+    const seller = sellerObjectId
+        ? await collections.users.findOne(
+              { _id: sellerObjectId },
+              { projection: { role: 1, sellerStatus: 1, isBanned: 1, status: 1 } },
+          )
+        : null;
+    if (
+        !seller ||
+        seller.role !== "seller" ||
+        seller.sellerStatus !== "approved" ||
+        seller.isBanned === true ||
+        seller.status === "suspended"
+    ) {
+        return res.status(404).json({ error: "Listing not found." });
+    }
     await collections.users.updateOne(
         { _id: new ObjectId(req.user.userId) },
         { $addToSet: { wishlist: req.body.listingId } },
@@ -114,6 +138,7 @@ router.get("/wishlist", verifyToken, requireAuth, async (req, res) => {
             {
                 $match: {
                     _id: { $in: ids },
+                    status: "approved",
                     deletedAt: { $exists: false },
                 },
             },
@@ -131,6 +156,24 @@ router.get("/wishlist", verifyToken, requireAuth, async (req, res) => {
                     preserveNullAndEmptyArrays: true,
                 },
             },
+            {
+                $lookup: {
+                    from: "user",
+                    localField: "sellerId",
+                    foreignField: "_id",
+                    as: "seller",
+                },
+            },
+            { $unwind: { path: "$seller" } },
+            {
+                $match: {
+                    "seller.role": "seller",
+                    "seller.sellerStatus": "approved",
+                    "seller.isBanned": { $ne: true },
+                    "seller.status": { $ne: "suspended" },
+                },
+            },
+            { $project: { seller: 0 } },
         ])
         .toArray();
     return res.json({ listings });

@@ -79,6 +79,19 @@ router.post("/", verifyToken, async (req, res) => {
         const result =
             await collections.sellerApplications.insertOne(application);
         const applicationId = result.insertedId.toString();
+
+        // Promote buyer applicants into the pending-seller workspace.
+        // Rejected sellers are already role "seller" and move back to pending.
+        await collections.users.updateOne(
+            { _id: new ObjectId(req.user.userId) },
+            {
+                $set: {
+                    role: "seller",
+                    sellerStatus: "pending",
+                    updatedAt: now,
+                },
+            },
+        );
         const applicant = ObjectId.isValid(req.user.userId)
             ? await collections.users.findOne(
                   { _id: new ObjectId(req.user.userId) },

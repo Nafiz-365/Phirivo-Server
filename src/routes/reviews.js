@@ -110,7 +110,13 @@ router.get("/featured", async (req, res) => {
 router.get("/listing/:listingId", async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     if (!ObjectId.isValid(req.params.listingId)) return res.status(400).json({ error: "Invalid listing ID." });
-    const reviews = await collections.reviews.find({ listingId: req.params.listingId }).sort({ createdAt: -1 }).toArray();
+    const reviews = await collections.reviews
+        .find(
+            { listingId: req.params.listingId },
+            { projection: { rating: 1, comment: 1, createdAt: 1, _id: 0 } },
+        )
+        .sort({ createdAt: -1 })
+        .toArray();
     return res.json({ reviews });
 });
 

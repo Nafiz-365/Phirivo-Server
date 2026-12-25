@@ -39,6 +39,18 @@ function escapeRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+async function listingHasActiveOrder(listing) {
+    if (listing.reservedOrderId) return true;
+    const activeOrder = await collections.orders.findOne(
+        {
+            listingId: listing._id.toString(),
+            status: { $in: ["pending", "confirmed", "shipped"] },
+        },
+        { projection: { _id: 1 } },
+    );
+    return Boolean(activeOrder);
+}
+
 function publicListingMatch(req, extraMatch = {}) {
     const match = {
         status: "approved",
@@ -237,6 +249,15 @@ router.get("/", async (req, res) => {
             },
             { $unwind: { path: "$seller", preserveNullAndEmptyArrays: true } },
             {
+                $match: {
+                    "seller._id": { $exists: true },
+                    "seller.role": "seller",
+                    "seller.sellerStatus": "approved",
+                    "seller.isBanned": { $ne: true },
+                    "seller.status": { $ne: "suspended" },
+                },
+            },
+            {
                 $project: {
                     title: 1,
                     description: 1,
@@ -311,6 +332,23 @@ router.get("/featured", async (req, res) => {
                         deletedAt: { $exists: false },
                     },
                 },
+                {
+                    $lookup: {
+                        from: "user",
+                        localField: "sellerId",
+                        foreignField: "_id",
+                        as: "seller",
+                    },
+                },
+                { $unwind: { path: "$seller" } },
+                {
+                    $match: {
+                        "seller.role": "seller",
+                        "seller.sellerStatus": "approved",
+                        "seller.isBanned": { $ne: true },
+                        "seller.status": { $ne: "suspended" },
+                    },
+                },
                 { $sort: { createdAt: -1 } },
                 { $limit: limit },
                 {
@@ -322,6 +360,7 @@ router.get("/featured", async (req, res) => {
                     },
                 },
                 { $unwind: { path: "$category", preserveNullAndEmptyArrays: true } },
+                { $project: { seller: 0 } },
             ])
             .toArray();
         return res.json({ listings });
@@ -379,6 +418,15 @@ router.get("/:id", async (req, res) => {
                     },
                 },
                 { $unwind: { path: "$seller", preserveNullAndEmptyArrays: true } },
+                {
+                    $match: {
+                        "seller._id": { $exists: true },
+                        "seller.role": "seller",
+                        "seller.sellerStatus": "approved",
+                        "seller.isBanned": { $ne: true },
+                        "seller.status": { $ne: "suspended" },
+                    },
+                },
                 {
                     $project: {
                         title: 1,
@@ -489,7 +537,7 @@ router.post("/", verifyToken, requireApprovedSeller, async (req, res) => {
     }
 });
 
-router.patch("/:id", verifyToken, async (req, res) => {
+router.patch("/:id", verifyToken, requireApprovedSeller, async (req, res) => {
     if (!isDbConnected()) {
         return res.status(503).json({ error: "Database not connected." });
     }
@@ -524,6 +572,11 @@ router.patch("/:id", verifyToken, async (req, res) => {
                 error: "Sold listings cannot be edited.",
             });
         }
+        if (await listingHasActiveOrder(listing)) {
+            return res.status(409).json({
+                error: "This listing has an active order and cannot be edited.",
+            });
+        }
 
         const update = { ...result.data };
         if (update.categoryId) {
@@ -545,12 +598,47 @@ router.patch("/:id", verifyToken, async (req, res) => {
 
         const now = new Date();
         update.updatedAt = now;
+        // Any seller edit must pass through admin moderation again.
+        update.status = "pending";
+        update.isFeatured = false;
 
         const updated = await collections.listings.findOneAndUpdate(
-            { _id: listingId },
+            {
+                _id: listingId,
+                sellerId: new ObjectId(req.user.userId),
+                deletedAt: { $exists: false },
+                reservedOrderId: { $exists: false },
+            },
             { $set: update },
             { returnDocument: "after" },
         );
+        if (!updated) {
+            return res.status(409).json({
+                error: "Listing changed or has an active order. Refresh and try again.",
+            });
+        }
+        if (listing.status !== "pending") {
+            await notifyAdmins({
+                type: "listing.submitted",
+                category: "listings",
+                priority: "high",
+                title: "Listing resubmitted for review",
+                message: `${req.user.name || "A seller"} edited "${updated.title}". Review the updated listing before approval.`,
+                image: buildNotificationImage(
+                    updated.images?.[0],
+                    updated.title,
+                ),
+                link: `/dashboard/admin/listings?listing=${listingId.toString()}`,
+                actionLabel: "Review listing",
+                metadata: {
+                    listingId: listingId.toString(),
+                    sellerId: req.user.userId,
+                    categoryId: updated.categoryId?.toString?.() || "",
+                },
+            }).catch((err) => {
+                console.error("Failed to notify admins about listing edit:", err.message);
+            });
+        }
         return res.json({ listing: updated });
     } catch (err) {
         console.error("Failed to update listing:", err.message);
@@ -558,7 +646,7 @@ router.patch("/:id", verifyToken, async (req, res) => {
     }
 });
 
-router.delete("/:id", verifyToken, async (req, res) => {
+router.delete("/:id", verifyToken, requireApprovedSeller, async (req, res) => {
     if (!isDbConnected()) {
         return res.status(503).json({ error: "Database not connected." });
     }
@@ -580,12 +668,32 @@ router.delete("/:id", verifyToken, async (req, res) => {
                 error: "Forbidden: listing owner access required.",
             });
         }
+        if (listing.status === "sold") {
+            return res.status(400).json({
+                error: "Sold listings cannot be deleted.",
+            });
+        }
+        if (await listingHasActiveOrder(listing)) {
+            return res.status(409).json({
+                error: "This listing has an active order and cannot be deleted.",
+            });
+        }
 
         const deletedAt = new Date();
-        await collections.listings.updateOne(
-            { _id: listingId },
+        const result = await collections.listings.updateOne(
+            {
+                _id: listingId,
+                sellerId: new ObjectId(req.user.userId),
+                deletedAt: { $exists: false },
+                reservedOrderId: { $exists: false },
+            },
             { $set: { deletedAt, updatedAt: deletedAt } },
         );
+        if (result.matchedCount === 0) {
+            return res.status(409).json({
+                error: "Listing changed or has an active order. Refresh and try again.",
+            });
+        }
         return res.json({ listing: { _id: listingId, deletedAt } });
     } catch (err) {
         console.error("Failed to delete listing:", err.message);

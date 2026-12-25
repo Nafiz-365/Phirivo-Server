@@ -158,6 +158,30 @@ router.get("/sales/stats", verifyToken, requireApprovedSeller, async (req, res) 
                                 },
                             },
                         ],
+                        monthlyTrends: [
+                            { $match: { createdAt: { $exists: true } } },
+                            {
+                                $group: {
+                                    _id: {
+                                        $dateToString: {
+                                            format: "%Y-%m",
+                                            date: "$createdAt",
+                                        },
+                                    },
+                                    orders: { $sum: 1 },
+                                    revenue: {
+                                        $sum: {
+                                            $cond: [
+                                                { $eq: ["$paymentStatus", "paid"] },
+                                                "$amount",
+                                                0,
+                                            ],
+                                        },
+                                    },
+                                },
+                            },
+                            { $sort: { _id: 1 } },
+                        ],
                     },
                 },
             ]).toArray(),
@@ -172,6 +196,7 @@ router.get("/sales/stats", verifyToken, requireApprovedSeller, async (req, res) 
                 totalRevenue: orderSummary?.totalRevenue || 0,
                 pendingShipments: orderSummary?.pendingShipments || 0,
                 recentOrders: orderResults[0]?.recentOrders || [],
+                monthlyTrends: orderResults[0]?.monthlyTrends || [],
             },
         });
     } catch (err) {
@@ -198,15 +223,68 @@ router.post("/", verifyToken, requireAuth, async (req, res) => {
             return res.status(400).json({ error: "You cannot purchase your own listing." });
         }
 
-        const existing = await collections.orders.findOne({
-            buyerId: req.user.userId,
+        // Public listings already hide inactive sellers; check again here so a
+        // stale page or direct API call cannot create an order for them.
+        const sellerObjectId = ObjectId.isValid(listing.sellerId)
+            ? new ObjectId(listing.sellerId)
+            : null;
+        const seller = sellerObjectId
+            ? await collections.users.findOne(
+                  { _id: sellerObjectId },
+                  { projection: { role: 1, sellerStatus: 1, isBanned: 1, status: 1 } },
+              )
+            : null;
+        if (
+            !seller ||
+            seller.role !== "seller" ||
+            seller.sellerStatus !== "approved" ||
+            seller.isBanned === true ||
+            seller.status === "suspended"
+        ) {
+            return res.status(404).json({ error: "Listing not found." });
+        }
+
+        const activeOrder = await collections.orders.findOne({
             listingId: listingId.toString(),
-            status: { $nin: ["cancelled", "refunded"] },
+            status: { $in: ["pending", "confirmed", "shipped"] },
         });
-        if (existing) return res.status(409).json({ error: "An active order already exists for this listing." });
+        if (activeOrder) {
+            const ownOrder = activeOrder.buyerId === req.user.userId;
+            return res.status(409).json({
+                error: ownOrder
+                    ? "An active order already exists for this listing."
+                    : "This listing is reserved by another buyer.",
+            });
+        }
 
         const now = new Date();
+        const orderIdObject = new ObjectId();
+        const orderId = orderIdObject.toString();
+
+        const reservation = await collections.listings.findOneAndUpdate(
+            {
+                _id: listingId,
+                status: "approved",
+                deletedAt: { $exists: false },
+                reservedOrderId: { $exists: false },
+            },
+            {
+                $set: {
+                    reservedOrderId: orderId,
+                    reservedAt: now,
+                    updatedAt: now,
+                },
+            },
+            { returnDocument: "after" },
+        );
+        if (!reservation) {
+            return res.status(409).json({
+                error: "This listing is already reserved by another buyer.",
+            });
+        }
+
         const order = {
+            _id: orderIdObject,
             buyerId: req.user.userId,
             sellerId: listing.sellerId.toString(),
             listingId: listingId.toString(),
@@ -220,8 +298,19 @@ router.post("/", verifyToken, requireAuth, async (req, res) => {
             createdAt: now,
             updatedAt: now,
         };
-        const result = await collections.orders.insertOne(order);
-        const orderId = result.insertedId.toString();
+        try {
+            await collections.orders.insertOne(order);
+        } catch (insertError) {
+            await collections.listings.updateOne(
+                { _id: listingId, reservedOrderId: orderId },
+                {
+                    $unset: { reservedOrderId: "", reservedAt: "" },
+                    $set: { updatedAt: new Date() },
+                },
+            );
+            throw insertError;
+        }
+
         await createNotification({
             userId: order.sellerId,
             type: "order.created",
@@ -243,7 +332,7 @@ router.post("/", verifyToken, requireAuth, async (req, res) => {
                 status: order.status,
             },
         });
-        return res.status(201).json({ order: { ...order, _id: result.insertedId } });
+        return res.status(201).json({ order });
     } catch (err) {
         console.error("Failed to create order:", err.message);
         return res.status(500).json({ error: "Failed to create order." });
@@ -311,9 +400,35 @@ router.patch("/:id/status", verifyToken, requireAuth, async (req, res) => {
         }
 
         const now = new Date();
-        await collections.orders.updateOne({ _id: orderId }, { $set: { status, updatedAt: now } });
+        const updatedOrder = await collections.orders.findOneAndUpdate(
+            {
+                _id: orderId,
+                status: order.status,
+                paymentStatus: order.paymentStatus,
+            },
+            { $set: { status, updatedAt: now } },
+            { returnDocument: "after" },
+        );
+        if (!updatedOrder) {
+            return res.status(409).json({
+                error: "Order status changed. Refresh and try again.",
+            });
+        }
 
         const orderIdString = orderId.toString();
+        if (status === "cancelled" && ObjectId.isValid(order.listingId)) {
+            await collections.listings.updateOne(
+                {
+                    _id: new ObjectId(order.listingId),
+                    reservedOrderId: orderIdString,
+                },
+                {
+                    $unset: { reservedOrderId: "", reservedAt: "" },
+                    $set: { updatedAt: now },
+                },
+            );
+        }
+
         const listingTitle = order.listingTitle || "Marketplace order";
         const image = buildNotificationImage(
             order.listingImage,
@@ -390,7 +505,7 @@ router.patch("/:id/status", verifyToken, requireAuth, async (req, res) => {
             await Promise.all(notifications);
         }
 
-        return res.json({ order: { ...order, status, updatedAt: now } });
+        return res.json({ order: updatedOrder });
     } catch (err) {
         console.error("Failed to update order:", err.message);
         return res.status(500).json({ error: "Failed to update order." });

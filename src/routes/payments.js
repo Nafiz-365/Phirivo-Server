@@ -24,7 +24,49 @@ router.post("/initiate", verifyToken, requireAuth, async (req, res) => {
             return res.status(400).json({ error: "Payment cannot be initiated for this order." });
         }
 
+        const orderIdString = order._id.toString();
+        if (ObjectId.isValid(order.listingId)) {
+            const listing = await collections.listings.findOne({
+                _id: new ObjectId(order.listingId),
+                deletedAt: { $exists: false },
+            });
+            if (
+                !listing ||
+                listing.status !== "approved" ||
+                (listing.reservedOrderId &&
+                    listing.reservedOrderId !== orderIdString)
+            ) {
+                return res.status(409).json({
+                    error: "This listing is no longer available for payment.",
+                });
+            }
+        }
+
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+        const existingPayment = await collections.payments.findOne({
+            orderId: orderIdString,
+        });
+        if (existingPayment?.status === "paid") {
+            return res.status(409).json({ error: "This order has already been paid." });
+        }
+        if (existingPayment?.status === "pending" && existingPayment.transactionId) {
+            try {
+                const existingSession = await stripe.checkout.sessions.retrieve(
+                    existingPayment.transactionId,
+                );
+                if (existingSession.status === "open" && existingSession.url) {
+                    return res.json({ url: existingSession.url });
+                }
+                if (existingSession.status === "complete") {
+                    return res.status(409).json({
+                        error: "Payment is already being processed for this order.",
+                    });
+                }
+            } catch {
+                // Session is missing or expired; create a fresh checkout below.
+            }
+        }
+
         const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
         const session = await stripe.checkout.sessions.create({
             mode: "payment",
@@ -40,20 +82,23 @@ router.post("/initiate", verifyToken, requireAuth, async (req, res) => {
                     },
                 },
             }],
-            metadata: { orderId: order._id.toString() },
-            success_url: `${clientUrl}/dashboard/user/orders/${order._id.toString()}?payment=success`,
-            cancel_url: `${clientUrl}/dashboard/user/orders/${order._id.toString()}?payment=cancelled`,
+            metadata: { orderId: orderIdString },
+            success_url: `${clientUrl}/dashboard/user/orders/${orderIdString}?payment=success`,
+            cancel_url: `${clientUrl}/dashboard/user/orders/${orderIdString}?payment=cancelled`,
         });
 
         await collections.payments.updateOne(
-            { orderId: order._id.toString(), status: "pending" },
+            { orderId: orderIdString },
             {
-                $setOnInsert: {
-                    orderId: order._id.toString(),
+                $set: {
                     transactionId: session.id,
                     amount: order.amount,
                     method: "stripe",
                     status: "pending",
+                    updatedAt: new Date(),
+                },
+                $setOnInsert: {
+                    orderId: orderIdString,
                     gatewayResponse: {},
                     createdAt: new Date(),
                 },
@@ -128,6 +173,33 @@ router.post("/webhook", async (req, res) => {
                         if (!currentOrder || currentOrder.paymentStatus === "paid") {
                             return;
                         }
+                        if (!ObjectId.isValid(currentOrder.listingId)) {
+                            const error = new Error(
+                                "Order references an invalid listing.",
+                            );
+                            error.statusCode = 409;
+                            throw error;
+                        }
+                        const listingObjectId = new ObjectId(
+                            currentOrder.listingId,
+                        );
+                        const currentListing = await collections.listings.findOne(
+                            { _id: listingObjectId },
+                            { session: transaction },
+                        );
+                        if (
+                            !currentListing ||
+                            currentListing.deletedAt ||
+                            currentListing.status !== "approved" ||
+                            (currentListing.reservedOrderId &&
+                                currentListing.reservedOrderId !== orderId)
+                        ) {
+                            const error = new Error(
+                                "This listing is no longer available for this payment.",
+                            );
+                            error.statusCode = 409;
+                            throw error;
+                        }
 
                         await collections.payments.updateOne(
                             { orderId, status: "pending" },
@@ -156,10 +228,11 @@ router.post("/webhook", async (req, res) => {
                             { session: transaction },
                         );
                         await collections.listings.updateOne(
-                            { _id: new ObjectId(order.listingId) },
+                            { _id: listingObjectId },
                             {
                                 $set: {
                                     status: "sold",
+                                    soldOrderId: orderId,
                                     updatedAt: now,
                                 },
                             },
@@ -219,6 +292,9 @@ router.post("/webhook", async (req, res) => {
                 ]);
             }
         } catch (err) {
+            if (err.statusCode === 409) {
+                return res.status(409).json({ error: err.message });
+            }
             console.error("Failed to process Stripe webhook:", err.message);
             return res.status(500).json({ error: "Webhook processing failed." });
         }

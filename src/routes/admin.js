@@ -12,6 +12,10 @@ import {
 const router = Router();
 router.use(verifyToken, verifyAdmin);
 
+function escapeRegex(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 router.get("/stats", async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     const db = getDb();
@@ -151,7 +155,7 @@ router.get("/users", async (req, res) => {
     if (!isDbConnected()) return res.status(503).json({ error: "Database not connected." });
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
     const query = search
-        ? { $or: [{ name: { $regex: search, $options: "i" } }, { email: { $regex: search, $options: "i" } }] }
+        ? { $or: [{ name: { $regex: escapeRegex(search), $options: "i" } }, { email: { $regex: escapeRegex(search), $options: "i" } }] }
         : {};
     const users = await collections.users.find(query, { projection: { password: 0 } }).sort({ createdAt: -1 }).limit(200).toArray();
     return res.json({ users });
@@ -227,7 +231,7 @@ router.get("/listings", async (req, res) => {
     const query = { deletedAt: { $exists: false } };
     if (status) query.status = status;
     if (search) {
-        const regex = { $regex: search, $options: "i" };
+        const regex = { $regex: escapeRegex(search), $options: "i" };
         query.$or = [{ title: regex }, { description: regex }];
     }
     const sortSpec =
@@ -354,9 +358,9 @@ router.get("/orders", async (req, res) => {
     if (search) {
         query.$or = [
             { _id: ObjectId.isValid(search) ? new ObjectId(search) : null },
-            { buyerId: { $regex: search, $options: "i" } },
-            { sellerId: { $regex: search, $options: "i" } },
-            { listingTitle: { $regex: search, $options: "i" } },
+            { buyerId: { $regex: escapeRegex(search), $options: "i" } },
+            { sellerId: { $regex: escapeRegex(search), $options: "i" } },
+            { listingTitle: { $regex: escapeRegex(search), $options: "i" } },
         ];
     }
     const orders = await collections.orders.find(query).sort({ createdAt: -1 }).limit(500).toArray();
@@ -376,21 +380,61 @@ router.patch("/orders/:id/refund", async (req, res) => {
         return res.status(400).json({ error: "Stripe payment intent was not found." });
     }
 
+    const claimed = await collections.orders.findOneAndUpdate(
+        {
+            _id: orderId,
+            paymentStatus: "paid",
+            refundingAt: { $exists: false },
+        },
+        { $set: { refundingAt: new Date() } },
+        { returnDocument: "after" },
+    );
+    if (!claimed) {
+        return res.status(409).json({ error: "This refund is already being processed." });
+    }
+
+    let refundCompleted = false;
     try {
         const Stripe = (await import("stripe")).default;
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
         await stripe.refunds.create({ payment_intent: payment.gatewayResponse.payment_intent });
+        refundCompleted = true;
         const now = new Date();
         const orderIdString = orderId.toString();
+        const listingRestore = ObjectId.isValid(order.listingId)
+            ? collections.listings.updateOne(
+                  {
+                      _id: new ObjectId(order.listingId),
+                      status: "sold",
+                      deletedAt: { $exists: false },
+                      $or: [
+                          { soldOrderId: orderIdString },
+                          { soldOrderId: { $exists: false } },
+                      ],
+                  },
+                  {
+                      $set: { status: "approved", updatedAt: now },
+                      $unset: {
+                          reservedOrderId: "",
+                          reservedAt: "",
+                          soldOrderId: "",
+                      },
+                  },
+              )
+            : Promise.resolve();
         await Promise.all([
             collections.orders.updateOne(
                 { _id: orderId },
-                { $set: { status: "refunded", paymentStatus: "refunded", updatedAt: now } },
+                {
+                    $set: { status: "refunded", paymentStatus: "refunded", updatedAt: now },
+                    $unset: { refundingAt: "" },
+                },
             ),
             collections.payments.updateOne(
                 { orderId: orderIdString },
                 { $set: { status: "refunded", updatedAt: now } },
             ),
+            listingRestore,
         ]);
 
         const listingTitle = order.listingTitle || "Marketplace order";
@@ -430,6 +474,12 @@ router.patch("/orders/:id/refund", async (req, res) => {
         ]);
         return res.json({ success: true });
     } catch (err) {
+        if (!refundCompleted) {
+            await collections.orders.updateOne(
+                { _id: orderId },
+                { $unset: { refundingAt: "" } },
+            ).catch(() => {});
+        }
         console.error("Stripe refund failed:", err.message);
         return res.status(502).json({ error: "Stripe refund failed." });
     }
@@ -443,8 +493,8 @@ router.get("/payments", async (req, res) => {
     if (status) query.status = status;
     if (search) {
         query.$or = [
-            { transactionId: { $regex: search, $options: "i" } },
-            { orderId: { $regex: search, $options: "i" } },
+            { transactionId: { $regex: escapeRegex(search), $options: "i" } },
+            { orderId: { $regex: escapeRegex(search), $options: "i" } },
         ];
     }
     const payments = await collections.payments.find(query).sort({ createdAt: -1 }).limit(500).toArray();

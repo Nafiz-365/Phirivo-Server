@@ -144,6 +144,23 @@ async function findCandidates(text) {
     return collections.listings
         .aggregate([
             { $match: match },
+            {
+                $lookup: {
+                    from: "user",
+                    localField: "sellerId",
+                    foreignField: "_id",
+                    as: "seller",
+                },
+            },
+            { $unwind: { path: "$seller" } },
+            {
+                $match: {
+                    "seller.role": "seller",
+                    "seller.sellerStatus": "approved",
+                    "seller.isBanned": { $ne: true },
+                    "seller.status": { $ne: "suspended" },
+                },
+            },
             { $sort: { createdAt: -1 } },
             { $limit: 30 },
             {
